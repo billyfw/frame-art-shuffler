@@ -10,6 +10,7 @@ records them.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 from datetime import datetime, timedelta, timezone
@@ -20,8 +21,9 @@ import pytest
 from PIL import Image
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.frame_art_shuffler import shuffle as shuffle_module
 from custom_components.frame_art_shuffler.const import DOMAIN, LOG_EVENTS_FILENAME, LOG_STORAGE_RELATIVE_PATH
@@ -400,3 +402,117 @@ async def test_an_override_goes_through_its_set_in_rounds_across_a_restart(hass,
 def _device_id(hass: HomeAssistant, entry: MockConfigEntry) -> str:
     from homeassistant.helpers import device_registry as dr
     return dr.async_get(hass).async_get_device_by_identifier((DOMAIN, TABLET_ID), entry.entry_id).id
+
+
+async def test_scheduled_override_starts_and_hands_off_at_the_booked_house_times(hass, tmp_path, no_tv_calls, freezer):
+    freezer.move_to("2027-02-03T10:00:00Z")
+    await hass.config.async_set_time_zone("America/Chicago")
+    entry = await _setup_tablet(hass, tmp_path)
+    target = {"device_id": _device_id(hass, entry)}
+
+    async def call(service, **fields):
+        return await hass.services.async_call(DOMAIN, service, {**target, **fields}, blocking=True,
+                                              return_response=service == "schedule_tagset_override")
+
+    def display():
+        return entry.data["tvs"][TABLET_ID]
+
+    first = dict(name="trip", starts_at="2027-02-03T09:00", duration_minutes=60)
+    # Two distinct requests reach the same screen at once, before either browser refreshes.
+    results = await asyncio.gather(call("schedule_tagset_override", **first), call("schedule_tagset_override", **first),
+                                   return_exceptions=True)
+    assert any(isinstance(r, ServiceValidationError) for r in results)
+    booking = display()["scheduled_overrides"][0]
+    assert results.count(booking) == 1
+    assert datetime.fromisoformat(booking["starts_at"]) == datetime(2027, 2, 3, 15, tzinfo=timezone.utc)
+    assert not display().get("override_tagset")
+    for start, end in [("08:55", "10:05"), ("09:05", "09:10"), ("08:55", "09:05"), ("09:55", "10:05")]:
+        with pytest.raises(ServiceValidationError, match="already has 'trip'"):
+            await call("schedule_tagset_override", name="everyday", starts_at=f"2027-02-03T{start}", ends_at=f"2027-02-03T{end}")
+    # Its neighbor can start on its exact end.
+    await call("schedule_tagset_override", name="everyday", starts_at=booking["ends_at"], duration_minutes=30)
+    with pytest.raises(ServiceValidationError, match="already has 'everyday'"):
+        await call("schedule_tagset_override", **{**first, "duration_minutes": 70}, schedule_id=booking["id"])
+    assert display()["scheduled_overrides"][0] == booking
+    with pytest.raises(ServiceValidationError, match="already has 'trip'"):
+        await call("override_tagset", name="trip", duration_minutes=400)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    freezer.move_to(booking["starts_at"])
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert display()["override_tagset"] == "trip"
+    assert display()["active_override_id"] == booking["id"]
+    assert _on_screen(hass, entry) in TRIP
+    with pytest.raises(ServiceValidationError, match="already has 'trip'"):
+        await call("override_tagset", name="everyday", duration_minutes=5)
+
+    freezer.move_to(booking["ends_at"])
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert display()["override_tagset"] == "everyday"
+    with pytest.raises(ServiceValidationError, match="no longer on"):
+        await call("cancel_scheduled_override", schedule_id=booking["id"])
+    freezer.move_to(display()["override_expiry_time"])
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert not display()["override_tagset"]
+    assert not display()["scheduled_overrides"]
+    assert display()["selected_tagset"] == "everyday"
+
+    freezer.move_to("2027-02-03T18:00:45Z")
+    await call("override_tagset", name="trip", duration_minutes=30)
+    with pytest.raises(ServiceValidationError, match="choose Wed Feb 3, 12:31 PM CST or later"):
+        await call("schedule_tagset_override", name="everyday", starts_at="2027-02-03T12:30", duration_minutes=10)
+    await call("schedule_tagset_override", name="everyday", starts_at="2027-02-03T12:31", duration_minutes=10)
+
+
+async def test_edit_cancel_rename_and_recover_only_the_window_still_open(hass, tmp_path, no_tv_calls, freezer):
+    freezer.move_to("2027-03-01T09:00:00Z")
+    entry = await _setup_tablet(hass, tmp_path)
+    target = {"device_id": _device_id(hass, entry)}
+    def display():
+        return entry.data["tvs"][TABLET_ID]
+
+    async def book(start, minutes, **fields):
+        await hass.services.async_call(DOMAIN, "schedule_tagset_override", {
+            **target, "name": "trip", "starts_at": f"2027-03-01T{start}:00Z", "duration_minutes": minutes, **fields,
+        }, blocking=True)
+
+    await book("09:10", 5)
+    await book("09:20", 5)
+    await book("09:30", 15)
+    first, cancel, last = display()["scheduled_overrides"]
+    await hass.services.async_call(DOMAIN, "cancel_scheduled_override", {**target, "schedule_id": cancel["id"]}, blocking=True)
+    await book("09:35", 10, schedule_id=last["id"])
+    with pytest.raises(ServiceValidationError, match="scheduled"):
+        await hass.services.async_call(DOMAIN, "delete_tagset", {"name": "trip"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "upsert_tagset", {"original_name": "trip", "name": "holiday", "tags": ["trip"]}, blocking=True)
+    assert [i["id"] for i in display()["scheduled_overrides"]] == [first["id"], last["id"]]
+    assert all(i["name"] == "holiday" for i in display()["scheduled_overrides"])
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.move_to("2027-03-01T09:41:00Z")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert display()["active_override_id"] == last["id"]
+    assert display()["override_tagset"] == "holiday"
+    assert display()["override_expiry_time"] == "2027-03-01T09:45:00+00:00"
+    assert not display()["scheduled_overrides"]
+    assert _on_screen(hass, entry) in TRIP
+    await book("10:00", 5, name="everyday")
+    await hass.services.async_call(DOMAIN, "cancel_scheduled_override", {**target, "schedule_id": last["id"]}, blocking=True)
+    assert not display()["override_tagset"]
+    assert len(display()["scheduled_overrides"]) == 1
+
+
+def test_house_clock_skips_and_repeats_are_explicit():
+    from zoneinfo import ZoneInfo
+    from custom_components.frame_art_shuffler.overrides import _instant
+    zone = ZoneInfo("America/Chicago")
+    with pytest.raises(ServiceValidationError, match="skipped"):
+        _instant("2027-03-14T02:30", zone)
+    with pytest.raises(ServiceValidationError, match="twice"):
+        _instant("2027-11-07T01:30", zone)
+    assert _instant("2027-03-14T09:00", zone).hour == 14
+    assert _instant("2027-11-07T01:30-05:00", zone).hour == 6

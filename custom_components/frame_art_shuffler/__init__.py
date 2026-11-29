@@ -58,6 +58,7 @@ if ha_spec is not None:  # pragma: no cover - depends on optional dependency
         HomeAssistant = getattr(_core, "HomeAssistant")
         callback = getattr(_core, "callback")
         ServiceCall = getattr(_core, "ServiceCall")
+        SupportsResponse = getattr(_core, "SupportsResponse")
         ServiceValidationError = getattr(_exceptions, "ServiceValidationError")
         dr = _helpers_dr
         er = _helpers_er
@@ -83,7 +84,7 @@ if _HA_AVAILABLE:
         DEFAULT_LIBRARY_SYNC_REPO,
         EVENT_LIBRARY_SYNCED,
         SERVICE_SYNC_LIBRARY,
-        CONF_OVERRIDE_EXPIRY_TIME,
+        CONF_SCHEDULED_OVERRIDES,
         CONF_OVERRIDE_TAGSET,
         CONF_SELECTED_TAGSET,
         CONF_SHUFFLE_FREQUENCY,
@@ -94,6 +95,7 @@ if _HA_AVAILABLE:
         SIGNAL_AUTO_SHUFFLE_NEXT,
     )
     from .display_log import DisplayLogManager
+    from .overrides import OverrideSchedule
     from .coordinator import FrameArtCoordinator
     from .config_entry import get_tv_config, get_global_tagsets, list_tv_configs, remove_tv_config, update_tv_config, update_global_tagsets, get_effective_tags, get_active_tagset_name
     from . import frame_tv
@@ -967,90 +969,8 @@ if _HA_AVAILABLE:
         )
 
         # ===== TAGSET SERVICES =====
-        # Timer management for tagset override expiry
-        tagset_override_timers: dict[str, Callable[[], None]] = {}
-
-        @callback
-        def _cancel_all_tagset_override_timers() -> None:
-            for unsubscribe_timer in list(tagset_override_timers.values()):
-                unsubscribe_timer()
-            tagset_override_timers.clear()
-
-        # A reload re-arms each override from its stored expiry; without this the old
-        # timer stayed armed beside the new one and the expiry ran twice.
-        entry.async_on_unload(_cancel_all_tagset_override_timers)
-
-        def cancel_tagset_override_timer(tv_id: str) -> None:
-            """Cancel the tagset override expiry timer for a TV."""
-            if tv_id in tagset_override_timers:
-                tagset_override_timers[tv_id]()
-                del tagset_override_timers[tv_id]
-
-        def start_tagset_override_timer(tv_id: str, expiry_time: datetime) -> None:
-            """Start the tagset override expiry timer for a TV."""
-            from homeassistant.helpers.event import async_track_point_in_time
-            
-            cancel_tagset_override_timer(tv_id)
-
-            async def async_override_expiry_callback(_now: Any) -> None:
-                """Timer callback to clear tagset override."""
-                tv_config = get_tv_config(entry, tv_id)
-                if not tv_config:
-                    return
-
-                tv_name = tv_config.get("name", tv_id)
-                override_name = tv_config.get(CONF_OVERRIDE_TAGSET)
-                
-                # Clear the override
-                update_tv_config(hass, entry, tv_id, {
-                    CONF_OVERRIDE_TAGSET: None,
-                    CONF_OVERRIDE_EXPIRY_TIME: None,
-                })
-                
-                _LOGGER.info(f"Tagset override '{override_name}' expired for {tv_name}")
-                log_activity(
-                    hass, entry.entry_id, tv_id,
-                    "tagset_override_expired",
-                    f"Override '{override_name}' expired, reverted to selected tagset",
-                )
-                
-                # Signal sensors to update
-                async_dispatcher_send(hass, f"{DOMAIN}_tagset_updated_{entry.entry_id}_{tv_id}")
-                
-                # Clean up timer reference
-                if tv_id in tagset_override_timers:
-                    del tagset_override_timers[tv_id]
-
-            unsubscribe = async_track_point_in_time(
-                hass,
-                async_override_expiry_callback,
-                expiry_time,
-            )
-            tagset_override_timers[tv_id] = unsubscribe
-            _LOGGER.debug(f"Tagset override timer set for {tv_id} at {expiry_time}")
-
-        # Store timer functions for access elsewhere
-        hass.data[DOMAIN][entry.entry_id]["cancel_tagset_override_timer"] = cancel_tagset_override_timer
-        hass.data[DOMAIN][entry.entry_id]["start_tagset_override_timer"] = start_tagset_override_timer
-
-        # Restore any pending override timers on startup
-        for tv_id, tv_config in list_tv_configs(entry).items():
-            expiry_str = tv_config.get(CONF_OVERRIDE_EXPIRY_TIME)
-            if expiry_str:
-                try:
-                    expiry_time = datetime.fromisoformat(expiry_str)
-                    if expiry_time > datetime.now(timezone.utc):
-                        start_tagset_override_timer(tv_id, expiry_time)
-                        _LOGGER.info(f"Restored tagset override timer for {tv_config.get('name', tv_id)}")
-                    else:
-                        # Expired while HA was down - clear it
-                        update_tv_config(hass, entry, tv_id, {
-                            CONF_OVERRIDE_TAGSET: None,
-                            CONF_OVERRIDE_EXPIRY_TIME: None,
-                        })
-                        _LOGGER.info(f"Cleared expired tagset override for {tv_config.get('name', tv_id)}")
-                except (ValueError, TypeError) as e:
-                    _LOGGER.warning(f"Invalid override expiry time for {tv_id}: {e}")
+        overrides = OverrideSchedule(hass, entry)
+        overrides.restore()
 
         async def async_handle_upsert_tagset(call: ServiceCall) -> None:
             """Create or update a global tagset definition.
@@ -1125,6 +1045,12 @@ if _HA_AVAILABLE:
                         updates[CONF_SELECTED_TAGSET] = name
                     if tv_config.get(CONF_OVERRIDE_TAGSET) == original_name:
                         updates[CONF_OVERRIDE_TAGSET] = name
+                    pending = tv_config.get(CONF_SCHEDULED_OVERRIDES, [])
+                    if any(item["name"] == original_name for item in pending):
+                        updates[CONF_SCHEDULED_OVERRIDES] = [
+                            {**item, "name": name} if item["name"] == original_name else item
+                            for item in pending
+                        ]
                     if updates:
                         update_tv_config(hass, entry, tv_id, updates)
                 
@@ -1198,6 +1124,9 @@ if _HA_AVAILABLE:
                         "Clear the override first."
                     )
             
+                if any(item["name"] == name for item in tv_config.get(CONF_SCHEDULED_OVERRIDES, [])):
+                    raise ServiceValidationError(f"Cannot delete '{name}': scheduled on {tv_name}. Change that override first.")
+
             del tagsets[name]
             update_global_tagsets(hass, entry, tagsets)
             
@@ -1238,81 +1167,32 @@ if _HA_AVAILABLE:
             async_dispatcher_send(hass, f"{DOMAIN}_tagset_updated_{target_entry.entry_id}_{tv_id}")
 
         async def async_handle_override_tagset(call: ServiceCall) -> None:
-            """Apply a temporary tagset override with required expiry.
-            
-            Requires device_id - this is a per-TV operation.
-            """
-            target_entry, tv_id, tv_data = await _resolve_tv_from_call(call)
-            
-            name = call.data.get("name", "").strip()
-            duration_minutes = call.data.get("duration_minutes")
-            
-            if not name:
-                raise ServiceValidationError("Tagset name is required")
-            if not duration_minutes or duration_minutes <= 0:
-                raise ServiceValidationError("duration_minutes is required and must be > 0")
-            
-            tv_name = tv_data.get("name", tv_id)
-            
-            # Check global tagsets
-            tagsets = get_global_tagsets(target_entry)
-            if name not in tagsets:
-                raise ServiceValidationError(f"Tagset '{name}' not found")
-            
-            expiry_time = datetime.now(timezone.utc) + timedelta(minutes=duration_minutes)
-            
-            update_tv_config(hass, target_entry, tv_id, {
-                CONF_OVERRIDE_TAGSET: name,
-                CONF_OVERRIDE_EXPIRY_TIME: expiry_time.isoformat(),
-            })
-            
-            start_tagset_override_timer(tv_id, expiry_time)
-            
-            _LOGGER.info(f"Tagset override '{name}' applied for {tv_name} ({duration_minutes}m)")
-            log_activity(
-                hass, target_entry.entry_id, tv_id,
-                "tagset_override_applied",
-                f"Override '{name}' applied for {duration_minutes}m",
-            )
-            async_dispatcher_send(hass, f"{DOMAIN}_tagset_updated_{target_entry.entry_id}_{tv_id}")
-            
-            # Trigger immediate shuffle to apply the override tagset. No recency window: the
-            # everyday tagset's history must not hold back the override's pictures. The pick
-            # starts the override's rounds instead (or continues them, when the same override
-            # is applied again while it runs).
-            display_log = hass.data.get(DOMAIN, {}).get(target_entry.entry_id, {}).get("display_log")
-            round_history = (
-                await display_log.async_get_tagset_run(tv_id, get_active_tagset_name(target_entry, tv_id))
-                if display_log
-                else None
-            )
-            await async_shuffle_tv(
-                hass, target_entry, tv_id, reason="override", recent_images=None, round_history=round_history
-            )
+            """Apply a tagset immediately for a duration."""
+            _, tv_id, _ = await _resolve_tv_from_call(call)
+            await overrides.apply_now(tv_id, str(call.data.get("name", "")).strip(), call.data.get("duration_minutes"))
 
         async def async_handle_clear_tagset_override(call: ServiceCall) -> None:
-            """Clear an active tagset override early."""
-            target_entry, tv_id, tv_data = await _resolve_tv_from_call(call)
-            
-            tv_config = get_tv_config(target_entry, tv_id)
-            tv_name = tv_data.get("name", tv_id)
-            override_name = tv_config.get(CONF_OVERRIDE_TAGSET) if tv_config else None
-            
-            cancel_tagset_override_timer(tv_id)
-            
-            update_tv_config(hass, target_entry, tv_id, {
-                CONF_OVERRIDE_TAGSET: None,
-                CONF_OVERRIDE_EXPIRY_TIME: None,
-            })
-            
-            if override_name:
-                _LOGGER.info(f"Tagset override '{override_name}' cleared for {tv_name}")
-                log_activity(
-                    hass, target_entry.entry_id, tv_id,
-                    "tagset_override_cleared",
-                    f"Override '{override_name}' cleared",
-                )
-            async_dispatcher_send(hass, f"{DOMAIN}_tagset_updated_{target_entry.entry_id}_{tv_id}")
+            """End the active override while preserving later ones."""
+            _, tv_id, _ = await _resolve_tv_from_call(call)
+            overrides.clear(tv_id)
+
+        async def async_handle_schedule_override(call: ServiceCall) -> dict:
+            """Book a future window or edit an upcoming booking by its id."""
+            _, tv_id, _ = await _resolve_tv_from_call(call)
+            return overrides.save(
+                tv_id, str(call.data.get("name", "")).strip(), call.data.get("starts_at"),
+                call.data.get("duration_minutes"), call.data.get("ends_at"), call.data.get("schedule_id"),
+            )
+
+        async def async_handle_cancel_override(call: ServiceCall) -> None:
+            """Cancel the specified booking, including if it just started."""
+            _, tv_id, _ = await _resolve_tv_from_call(call)
+            overrides.cancel(tv_id, call.data.get("schedule_id", ""))
+
+        hass.services.async_register(
+            DOMAIN, "schedule_tagset_override", async_handle_schedule_override, supports_response=SupportsResponse.OPTIONAL,
+        )
+        hass.services.async_register(DOMAIN, "cancel_scheduled_override", async_handle_cancel_override)
 
         # Register tagset services
         hass.services.async_register(

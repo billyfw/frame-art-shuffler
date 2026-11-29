@@ -263,6 +263,59 @@ override_tagset:
           unit_of_measurement: minutes
           mode: box
 
+schedule_tagset_override:
+  name: Schedule tagset override
+  description: Book a tagset on one display. Times without an offset use the house time zone.
+  fields:
+    device_id:
+      name: Display
+      required: true
+      selector:
+        device:
+          integration: frame_art_shuffler
+    name:
+      name: Tagset
+      required: true
+      selector:
+        text:
+    starts_at:
+      name: Starts
+      required: true
+      selector:
+        datetime:
+    ends_at:
+      name: Ends
+      description: Choose an end time or supply a duration in minutes.
+      selector:
+        datetime:
+    duration_minutes:
+      name: Duration in minutes
+      selector:
+        number:
+          min: 1
+          mode: box
+    schedule_id:
+      name: Existing booking ID
+      description: Supply the ID from the display's scheduled_overrides to edit that booking.
+      selector:
+        text:
+
+cancel_scheduled_override:
+  name: Cancel scheduled override
+  description: Remove one booking by its ID.
+  fields:
+    device_id:
+      name: Display
+      required: true
+      selector:
+        device:
+          integration: frame_art_shuffler
+    schedule_id:
+      name: Booking ID
+      required: true
+      selector:
+        text:
+
 clear_tagset_override:
   name: Clear Tagset Override
   description: Clear an active tagset override, reverting to the selected tagset immediately.

@@ -82,6 +82,22 @@ Design, the week's numbers and gaps: `docs/SHUFFLE_FEATURE.md` "Override Rounds"
 The same release cancels the override expiry timers when the entry unloads (a reload left the old timer armed beside
 the new one, so the expiry ran twice).
 
+## Scheduled tagset overrides (0.7.0)
+
+Each display keeps its upcoming overrides in its HA config entry. The manager reads them and the house time
+zone on the Current Artwork sensor. `schedule_tagset_override` takes a start and either an end or a duration.
+It checks the active override and every upcoming interval before writing, without yielding between the check
+and the write. End and start can meet at the same instant. Pass a booking's ID to edit it, or to
+`cancel_scheduled_override` to cancel it. The separate scheduling service keeps a new manager from accidentally
+starting a future override on an older shuffler. Rename carries the bookings along and delete checks them.
+The existing immediate service can replace an immediate override. A scheduled window can only be displaced
+by ending or editing it explicitly. The normal selected tagset resumes at expiry, on the next shuffle.
+
+`overrides.py` arms the nearest start or expiry for each display. Setup skips windows that ended during downtime
+and starts one still in progress with its original end. Applying a scheduled override uses the usual first shuffle
+and override rounds. Reload cancels the old timers. The HA clock, concurrent saves, boundary handoff, rename,
+edit, cancellation and restart cases run on a simulated tablet in `tests/test_override_rounds.py`.
+
 ## Commands
 
 ### Testing

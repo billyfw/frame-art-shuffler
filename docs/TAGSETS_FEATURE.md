@@ -213,37 +213,22 @@ device_id: string      # required - which TV
 
 ## Timer Management
 
-### Override Expiry Timer
+### Scheduled overrides (0.7.0)
 
-Pattern: Same as `motion_off_timer` in `__init__.py`
+`frame_art_shuffler.schedule_tagset_override` takes a display, a tagset name, `starts_at`, and either
+`duration_minutes` or `ends_at`. A timestamp with an offset names an instant. A local date and time uses the
+HA time zone. A clock change that skips or repeats that local time requires another time or an explicit offset.
+The display's Current Artwork entity exposes `scheduled_overrides` in start order, each with an `id`, `name`,
+`starts_at` and `ends_at` (UTC), and `override_time_zone`. A caller requesting a service response gets that
+same booking, including its stable ID. While it runs, Current Artwork exposes its `active_override_id`.
+To edit an upcoming booking supply its
+`schedule_id` with the new dates and tagset. To cancel it call `frame_art_shuffler.cancel_scheduled_override`
+with the same display and ID. Clearing the active override preserves later bookings.
 
-```python
-# Storage
-override_expiry_timers: dict[str, Callable[[], None]] = {}
-
-def cancel_override_expiry_timer(tv_id: str) -> None:
-    if tv_id in override_expiry_timers:
-        override_expiry_timers[tv_id]()
-        del override_expiry_timers[tv_id]
-
-def start_override_expiry_timer(tv_id: str, expiry_time: datetime) -> None:
-    cancel_override_expiry_timer(tv_id)
-    
-    async def async_expiry_callback(_now: Any) -> None:
-        # Clear override
-        update_tv_config(hass, entry, tv_id, {
-            "override_tagset": None,
-            "override_expiry_time": None,
-        })
-        log_activity(hass, entry.entry_id, tv_id, "tagset_override_expired", 
-                     "Tagset override expired, reverted to selected tagset")
-        # Signal sensors
-        async_dispatcher_send(hass, f"{DOMAIN}_tagset_updated_{entry.entry_id}_{tv_id}")
-    
-    unsubscribe = async_track_point_in_time(hass, async_expiry_callback, expiry_time)
-    override_expiry_timers[tv_id] = unsubscribe
-    entry.async_on_unload(unsubscribe)
-```
+The house checks overlaps at save time, including immediate overrides. Adjacent bookings can hand off at the
+same instant. The next start or end arms a single timer per display. At startup the house discards finished
+windows and applies a window currently in progress through its booked end. Outside the booked times the
+display uses its selected tagset.
 
 ### Startup Restoration
 

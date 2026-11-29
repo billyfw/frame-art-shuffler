@@ -25,6 +25,8 @@ from .config_entry import (
 from .const import (
     CONF_ENABLE_AUTO_SHUFFLE,
     CONF_OVERRIDE_EXPIRY_TIME,
+    CONF_ACTIVE_OVERRIDE_ID,
+    CONF_SCHEDULED_OVERRIDES,
     CONF_OVERRIDE_TAGSET,
     CONF_SELECTED_TAGSET,
     CONF_SHUFFLE_FREQUENCY,
@@ -468,6 +470,9 @@ class FrameArtTVEntity(SensorEntity):
             # The image entity that serves this target's current pick (the tablet's ambient
             # picture; works whether or not the library is published at /local).
             "image_entity": self._image_entity_id(),
+            CONF_SCHEDULED_OVERRIDES: tv_config.get(CONF_SCHEDULED_OVERRIDES, []),
+            CONF_ACTIVE_OVERRIDE_ID: tv_config.get(CONF_ACTIVE_OVERRIDE_ID),
+            "override_time_zone": self._hass.config.time_zone,
         }
         if is_tablet(tv_config):
             data["showing_entity"] = tv_config.get("showing_entity")
