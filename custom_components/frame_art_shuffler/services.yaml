@@ -280,6 +280,7 @@ schedule_tagset_override:
         text:
     starts_at:
       name: Starts
+      description: A date and time, or the value now when calling from an automation.
       required: true
       selector:
         datetime:
@@ -299,6 +300,11 @@ schedule_tagset_override:
       description: Supply the ID from the display's scheduled_overrides to edit that booking.
       selector:
         text:
+    reference:
+      name: Booking reference
+      description: An optional UUID linking this booking to an external record. Edits preserve it.
+      selector:
+        text:
 
 cancel_scheduled_override:
   name: Cancel scheduled override
@@ -313,6 +319,11 @@ cancel_scheduled_override:
     schedule_id:
       name: Booking ID
       required: true
+      selector:
+        text:
+    reference:
+      name: Booking reference
+      description: When supplied, cancel only if this booking still has this reference.
       selector:
         text:
 

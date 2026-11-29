@@ -1182,12 +1182,13 @@ if _HA_AVAILABLE:
             return overrides.save(
                 tv_id, str(call.data.get("name", "")).strip(), call.data.get("starts_at"),
                 call.data.get("duration_minutes"), call.data.get("ends_at"), call.data.get("schedule_id"),
+                call.data.get("reference"),
             )
 
         async def async_handle_cancel_override(call: ServiceCall) -> None:
             """Cancel the specified booking, including if it just started."""
             _, tv_id, _ = await _resolve_tv_from_call(call)
-            overrides.cancel(tv_id, call.data.get("schedule_id", ""))
+            overrides.cancel(tv_id, call.data.get("schedule_id", ""), call.data.get("reference"))
 
         hass.services.async_register(
             DOMAIN, "schedule_tagset_override", async_handle_schedule_override, supports_response=SupportsResponse.OPTIONAL,

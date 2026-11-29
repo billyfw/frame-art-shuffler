@@ -39,6 +39,7 @@ CONF_TAGSETS = "tagsets"
 CONF_SELECTED_TAGSET = "selected_tagset"
 CONF_OVERRIDE_TAGSET = "override_tagset"
 CONF_ACTIVE_OVERRIDE_ID = "active_override_id"
+CONF_ACTIVE_OVERRIDE_REFERENCE = "active_override_reference"
 CONF_SCHEDULED_OVERRIDES = "scheduled_overrides"
 CONF_OVERRIDE_EXPIRY_TIME = "override_expiry_time"
 

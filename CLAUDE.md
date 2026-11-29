@@ -98,6 +98,12 @@ and starts one still in progress with its original end. Applying a scheduled ove
 and override rounds. Reload cancels the old timers. The HA clock, concurrent saves, boundary handoff, rename,
 edit, cancellation and restart cases run on a simulated tablet in `tests/test_override_rounds.py`.
 
+Since 0.7.1 callers may attach an opaque UUID `reference` to a booking. It survives edits and
+activation (`active_override_reference` on Current Artwork). Passing it to an edit or cancellation
+checks the booking still belongs to that record. Omitting it keeps the normal display controls.
+The scheduling service also takes `starts_at: now` for a booking with an ID and the same overlap
+check. Each house accepts and runs its bookings locally. Multiple clients can use it independently.
+
 ## Commands
 
 ### Testing

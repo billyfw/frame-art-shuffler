@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from homeassistant.config_entries import ConfigEntry
@@ -16,7 +16,7 @@ from homeassistant.util import dt as dt_util
 from .activity import log_activity
 from .config_entry import get_global_tagsets, get_tv_config, list_tv_configs, update_tv_config
 from .const import (
-    CONF_ACTIVE_OVERRIDE_ID, CONF_OVERRIDE_EXPIRY_TIME, CONF_OVERRIDE_TAGSET,
+    CONF_ACTIVE_OVERRIDE_ID, CONF_ACTIVE_OVERRIDE_REFERENCE, CONF_OVERRIDE_EXPIRY_TIME, CONF_OVERRIDE_TAGSET,
     CONF_SCHEDULED_OVERRIDES, DOMAIN,
 )
 from .shuffle import async_shuffle_tv
@@ -117,22 +117,30 @@ class OverrideSchedule:
 
     def save(
         self, tv_id: str, name: str, starts_at: object, minutes: object,
-        ends_at: object, schedule_id: str | None = None,
+        ends_at: object, schedule_id: str | None = None, reference: str | None = None,
     ) -> dict:
         self._validate_name(name)
-        start = _instant(starts_at, self.zone)
+        now = dt_util.utcnow()
+        start = now if starts_at == "now" else _instant(starts_at, self.zone)
         if (ends_at is None) == (minutes is None):
             raise ServiceValidationError("Choose a duration or an end date.")
         end = _instant(ends_at, self.zone) if ends_at is not None else _end(start, minutes)
-        now = dt_util.utcnow()
-        if start <= now or end <= start:
+        if (starts_at != "now" and start <= now) or end <= start:
             raise ServiceValidationError("Choose a future start and an end after the start.")
         tv = get_tv_config(self.entry, tv_id)
         pending = tv.get(CONF_SCHEDULED_OVERRIDES, [])
+        if reference is not None:
+            try:
+                reference = str(UUID(str(reference)))
+            except ValueError:
+                raise ServiceValidationError("The booking reference must be a UUID.") from None
         if schedule_id is not None:
             previous = next((item for item in pending if item["id"] == schedule_id), None)
             if previous is None or datetime.fromisoformat(previous["starts_at"]) <= now:
                 raise ServiceValidationError("This override is no longer upcoming. Reopen this display's schedule.")
+            if reference is not None and reference != previous.get("reference"):
+                raise ServiceValidationError("This booking belongs to a different assignment.")
+            reference = previous.get("reference")
         self._check_available(tv, start, end, replacing=schedule_id)
         booking = {
             "id": schedule_id or uuid4().hex,
@@ -140,24 +148,33 @@ class OverrideSchedule:
             "starts_at": start.isoformat(),
             "ends_at": end.isoformat(),
         }
+        if reference is not None:
+            booking["reference"] = reference
         updated = [item for item in pending if item["id"] != schedule_id]
         updated.append(booking)
         updated.sort(key=lambda item: item["starts_at"])
         update_tv_config(self.hass, self.entry, tv_id, {CONF_SCHEDULED_OVERRIDES: updated})
-        self._arm(tv_id)
         self._log(tv_id, "tagset_override_scheduled", f"'{name}' scheduled from {self._stamp(start)} to {self._stamp(end)}")
-        self._changed(tv_id)
+        if starts_at == "now":
+            self.reconcile(tv_id)
+        else:
+            self._arm(tv_id)
+            self._changed(tv_id)
         return dict(booking)
 
-    def cancel(self, tv_id: str, schedule_id: str) -> None:
+    def cancel(self, tv_id: str, schedule_id: str, reference: str | None = None) -> None:
         tv = get_tv_config(self.entry, tv_id)
         if schedule_id and tv.get(CONF_ACTIVE_OVERRIDE_ID) == schedule_id:
+            if reference is not None and reference != tv.get(CONF_ACTIVE_OVERRIDE_REFERENCE):
+                raise ServiceValidationError("This booking belongs to a different assignment.")
             self.clear(tv_id)
             return
         pending = tv.get(CONF_SCHEDULED_OVERRIDES, [])
         item = next((i for i in pending if i['id'] == schedule_id), None)
         if not item:
             raise ServiceValidationError("This override is no longer on the schedule.")
+        if reference is not None and reference != item.get("reference"):
+            raise ServiceValidationError("This booking belongs to a different assignment.")
         remaining = [item for item in pending if item["id"] != schedule_id]
         update_tv_config(self.hass, self.entry, tv_id, {CONF_SCHEDULED_OVERRIDES: remaining})
         self._arm(tv_id)
@@ -171,6 +188,7 @@ class OverrideSchedule:
         self._check_available(get_tv_config(self.entry, tv_id), start, end, replace_immediate=True)
         update_tv_config(self.hass, self.entry, tv_id, {
             CONF_OVERRIDE_TAGSET: name, CONF_OVERRIDE_EXPIRY_TIME: end.isoformat(), CONF_ACTIVE_OVERRIDE_ID: None,
+            CONF_ACTIVE_OVERRIDE_REFERENCE: None,
         })
         self._arm(tv_id)
         self._log(tv_id, "tagset_override_applied", f"Override '{name}' applied for {minutes}m")
@@ -181,6 +199,7 @@ class OverrideSchedule:
         name = get_tv_config(self.entry, tv_id).get(CONF_OVERRIDE_TAGSET)
         update_tv_config(self.hass, self.entry, tv_id, {
             CONF_OVERRIDE_TAGSET: None, CONF_OVERRIDE_EXPIRY_TIME: None, CONF_ACTIVE_OVERRIDE_ID: None,
+            CONF_ACTIVE_OVERRIDE_REFERENCE: None,
         })
         self._arm(tv_id)
         if name:
@@ -228,7 +247,8 @@ class OverrideSchedule:
             except (TypeError, ValueError):
                 expired = True
             if expired:
-                updates = {CONF_OVERRIDE_TAGSET: None, CONF_OVERRIDE_EXPIRY_TIME: None, CONF_ACTIVE_OVERRIDE_ID: None}
+                updates = {CONF_OVERRIDE_TAGSET: None, CONF_OVERRIDE_EXPIRY_TIME: None, CONF_ACTIVE_OVERRIDE_ID: None,
+                           CONF_ACTIVE_OVERRIDE_REFERENCE: None}
                 self._log(tv_id, "tagset_override_expired", f"Override '{tv.get(CONF_OVERRIDE_TAGSET)}' expired, reverted to selected tagset")
 
         pending = tv.get(CONF_SCHEDULED_OVERRIDES, [])
@@ -246,6 +266,7 @@ class OverrideSchedule:
                 CONF_OVERRIDE_TAGSET: starting["name"],
                 CONF_OVERRIDE_EXPIRY_TIME: starting["ends_at"],
                 CONF_ACTIVE_OVERRIDE_ID: starting["id"],
+                CONF_ACTIVE_OVERRIDE_REFERENCE: starting.get("reference"),
             })
             self._log(tv_id, "tagset_override_applied", f"Scheduled override '{starting['name']}' started")
         if updates:

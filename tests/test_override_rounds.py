@@ -506,6 +506,52 @@ async def test_edit_cancel_rename_and_recover_only_the_window_still_open(hass, t
     assert len(display()["scheduled_overrides"]) == 1
 
 
+async def test_two_clients_share_a_schedule_and_external_reference(hass, tmp_path, no_tv_calls, freezer):
+    from uuid import uuid4
+
+    freezer.move_to("2027-01-31T09:00:00Z")
+    entry = await _setup_tablet(hass, tmp_path)
+    target = {"device_id": _device_id(hass, entry)}
+    reference, other = str(uuid4()), str(uuid4())
+
+    async def book(start, end, name="trip", **fields):
+        return await hass.services.async_call(DOMAIN, "schedule_tagset_override", {
+            **target, "name": name, "starts_at": start, "ends_at": end, **fields,
+        }, blocking=True, return_response=True)
+
+    async def cancel(booking, ref):
+        await hass.services.async_call(DOMAIN, "cancel_scheduled_override", {
+            **target, "schedule_id": booking["id"], "reference": ref,
+        }, blocking=True)
+
+    first = await book("2027-02-01T00:00Z", "2027-02-11T00:00Z", reference=reference)
+    second = await book("2027-02-12T00:00Z", "2027-02-19T00:00Z", name="everyday")
+    with pytest.raises(ServiceValidationError, match="already has"):
+        await book("2027-02-09T00:00Z", "2027-02-15T00:00Z", reference=other)
+    with pytest.raises(ServiceValidationError, match="already has"):
+        await book("now", "2027-02-02T00:00Z", reference=other)
+    with pytest.raises(ServiceValidationError, match="different assignment"):
+        await cancel(second, reference)
+    with pytest.raises(ServiceValidationError, match="different assignment"):
+        await book(first["starts_at"], first["ends_at"], schedule_id=first["id"], reference=other)
+    assert first == await book(first["starts_at"], first["ends_at"], schedule_id=first["id"])
+    running = await book("now", first["starts_at"], reference=other)
+    await hass.async_block_till_done()
+    tv = entry.data["tvs"][TABLET_ID]
+    assert tv["active_override_id"] == running["id"] and tv["active_override_reference"] == other
+    assert tv["scheduled_overrides"] == [first, second]
+    with pytest.raises(ServiceValidationError, match="different assignment"):
+        await cancel(running, reference)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.move_to("2027-02-02T00:00Z")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.data["tvs"][TABLET_ID]["active_override_reference"] == reference
+    await cancel(first, reference)
+    tv = entry.data["tvs"][TABLET_ID]
+    assert tv["active_override_reference"] is None and tv["scheduled_overrides"] == [second]
+
+
 def test_house_clock_skips_and_repeats_are_explicit():
     from zoneinfo import ZoneInfo
     from custom_components.frame_art_shuffler.overrides import _instant

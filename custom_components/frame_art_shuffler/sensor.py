@@ -26,6 +26,7 @@ from .const import (
     CONF_ENABLE_AUTO_SHUFFLE,
     CONF_OVERRIDE_EXPIRY_TIME,
     CONF_ACTIVE_OVERRIDE_ID,
+    CONF_ACTIVE_OVERRIDE_REFERENCE,
     CONF_SCHEDULED_OVERRIDES,
     CONF_OVERRIDE_TAGSET,
     CONF_SELECTED_TAGSET,
@@ -472,6 +473,7 @@ class FrameArtTVEntity(SensorEntity):
             "image_entity": self._image_entity_id(),
             CONF_SCHEDULED_OVERRIDES: tv_config.get(CONF_SCHEDULED_OVERRIDES, []),
             CONF_ACTIVE_OVERRIDE_ID: tv_config.get(CONF_ACTIVE_OVERRIDE_ID),
+            CONF_ACTIVE_OVERRIDE_REFERENCE: tv_config.get(CONF_ACTIVE_OVERRIDE_REFERENCE),
             "override_time_zone": self._hass.config.time_zone,
         }
         if is_tablet(tv_config):
