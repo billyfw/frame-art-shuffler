@@ -54,11 +54,11 @@ def _parse_args() -> argparse.Namespace:
 
     on_parser = subparsers.add_parser(
         "on",
-        help="Wake the TV via Wake-on-LAN and turn the screen on (stays in art mode)",
-        description="Wake TV from network standby. Example: %(prog)s on --mac AA:BB:CC:DD:EE:FF --debug"
+        help="Turn the screen on (Wake-on-LAN when asleep, a power-key press when awake in standby)",
+        description="Turn the screen on and wait until it reads on. Example: %(prog)s on --mac AA:BB:CC:DD:EE:FF --debug"
     )
     on_parser.add_argument("--mac", required=True, help="Frame TV MAC address for Wake-on-LAN (e.g., AA:BB:CC:DD:EE:FF)")
-    on_parser.add_argument("--debug", action="store_true", help="Show diagnostic TV state info after Wake-on-LAN")
+    on_parser.add_argument("--debug", action="store_true", help="Show what the wake read and sent")
     subparsers.add_parser("off", help="Turn screen off (stays in art mode - holds KEY_POWER for 3s)")
     subparsers.add_parser("art-mode", help="Switch TV to art mode (if currently in TV mode)")
     subparsers.add_parser("status", help="Check if art mode is enabled")
@@ -101,7 +101,7 @@ def main() -> int:
 
         if args.command == "on":
             tv_on(ip, args.mac)
-            print("Wake-on-LAN sent; TV should wake to default state")
+            print("Screen is on")
             return 0
 
         if args.command == "off":

@@ -25,6 +25,18 @@ Samsung Frame TVs have **two independent states**:
 | **OFF** | **Art** | 😴 Standby (art mode active) | ❌ False | ✅ True |
 | **OFF** | **TV** | 💤 Fully off | ❌ False | ❌ False |
 
+## A dark screen: asleep or awake in standby (remote keys)
+
+A Frame whose screen was switched off with the power-key hold is dark in one of two ways, and they take
+different commands to light (`docs/POWER_COMMANDS.md`, "Power On"):
+
+| Dark TV | `power_state(ip)` | Ping, art channel | Lit by |
+|---|---|---|---|
+| Asleep (nearly always) | `None`: nothing answers | no | a Wake-on-LAN magic packet |
+| Awake in standby (about 15 s after each off, and for a minute at a time by itself) | `"standby"` | yes, Art Mode reads on | a `KEY_POWER` click; it ignores magic packets |
+
+`is_screen_on()` is False in both. `tv_on()` tells them apart and handles each.
+
 ## Function Behavior
 
 ### `is_art_mode_enabled(ip)`

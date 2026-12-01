@@ -1,4 +1,4 @@
-"""Power control per TV (0.5.0): the remote-keys path unchanged, the IP Control path, the token on disk.
+"""Power control per TV (0.5.0): the remote-keys path, the IP Control path, the token on disk.
 
 Pure tests: the TV's REST state, its art channel, the WebSocket remote and the IP Control client are fakes,
 and a fake clock stands in for the waits.
@@ -156,7 +156,7 @@ def test_pairing_stores_the_token(tokens, ip_client):
     assert frame_tv.read_ip_control_token(IP) == TOKEN
 
 
-# --- remote keys: unchanged --------------------------------------------------------------------------
+# --- remote keys ---------------------------------------------------------------------------------------
 
 
 def test_remote_keys_off_still_holds_the_power_key(monkeypatch, tokens, clock):
@@ -180,15 +180,17 @@ def test_remote_keys_off_still_holds_the_power_key(monkeypatch, tokens, clock):
     assert held == [("KEY_POWER", 3), ("KEY_POWER", 3)]
 
 
-def test_remote_keys_on_still_sends_two_wake_packets(monkeypatch, tokens, clock):
+def test_remote_keys_on_never_touches_ip_control(monkeypatch, tokens, clock):
+    """The remote-keys wake itself (magic packets or a power key, by the TV's state) is in tests/test_wake.py."""
     sent = []
+    states = iter([(None, "silent"), ("on", "on")])
     monkeypatch.setattr(frame_tv, "IPControlClient", NoIPClient)
-    monkeypatch.setattr(frame_tv, "_send_wake_on_lan", lambda mac: sent.append(mac))
-    monkeypatch.setattr(frame_tv, "is_art_mode_enabled", lambda ip: True)
-    _screen(monkeypatch, [True])
+    monkeypatch.setattr(frame_tv, "_last_magic_packet", {})
+    monkeypatch.setattr(frame_tv, "_read_power_state", lambda ip, timeout: next(states, ("on", "on")))
+    monkeypatch.setattr(frame_tv, "_send_wake_on_lan", lambda mac, address=None: sent.append((mac, address)))
     assert frame_tv.tv_on(IP, MAC) is True
-    assert sent == [MAC, MAC]
-    assert clock.sleeps == [12, 3]
+    assert frame_tv.tv_on(IP, MAC, POWER_CONTROL_REMOTE_KEYS) is True  # already lit: nothing more is sent
+    assert sent == [(MAC, None), (MAC, IP)]
 
 
 # --- IP Control -----------------------------------------------------------------------------------------

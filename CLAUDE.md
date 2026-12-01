@@ -104,6 +104,26 @@ checks the booking still belongs to that record. Omitting it keeps the normal di
 The scheduling service also takes `starts_at: now` for a booking with an ID and the same overlap
 check. Each house accepts and runs its bookings locally. Multiple clients can use it independently.
 
+## The remote-keys wake by the TV's state (0.7.2, 2026-12-01)
+
+A dark Frame on `remote_keys` is asleep (nothing answers; a Wake-on-LAN magic packet lights it in 2 to 10 s) or
+awake in standby (REST `PowerState` reads `standby`; it ignores magic packets, and a `KEY_POWER` click over the
+remote channel lights it in a second or two). It is awake in standby for about 15 s after every off and for a
+minute at a time by itself, at no fixed time. Until 0.7.2 `tv_on` sent two packets 12 s apart and returned, so a
+walk-in that met a standby minute left the screen dark until the next walk-in (a 2023 Frame on Wi-Fi, three
+motion wakes missed in two days; one was this, two are the open item below). Now `_tv_on_remote_keys` reads the
+state, sends what it takes, and returns only when the screen reads on; after 90 s it raises `FrameArtWakeError`
+(a `FrameArtConnectionError`) naming what it sent and what the TV answered. The key is a toggle on a lit screen,
+so it is pressed only on a fresh `standby` read and never within 15 s of a magic packet (a waking TV can read
+`standby` on its way up); one power sequence per TV at a time (`_power_lock`, `tv_off` too). Magic packets go
+by two paths, the LAN broadcast and the TV's own address. The motion handler's opening read of the screen has a
+2 s timeout (6 s before, all of it ahead of the wake). The standby minutes are the TV's own: the status poll,
+the brightness timer's attempts on a dark TV, DLNA and AirPlay connection attempts and discovery queries were
+each tested and none wakes it. **Open**: twice a sleeping TV took four and seven minutes to light after the
+packets, then lit by itself; cause unknown, not reproduced; the wake's log line now records what the TV answered
+meanwhile. Design, measurements and the retired two-packet rule: `docs/POWER_COMMANDS.md` "Power On"; tests
+`tests/test_wake.py` (a simulated TV on a test clock) and the motion cases in `tests/test_motion_presence.py`.
+
 ## Commands
 
 ### Testing
@@ -203,6 +223,7 @@ Feature design docs in `/docs/`:
 - `SHUFFLE_FEATURE.md` - Shuffle mechanics
 - `TV_STATES.md` - Samsung Frame TV state machine
 - `POWER_CONTROL.md` - Per-TV power control: remote keys or Samsung IP Control (0.5.0)
+- `POWER_COMMANDS.md` - The remote-keys off and on: the two dark states and the wake that reads them (0.7.2)
 - `MOTION_CONTROL.md` - Motion control: wake, hold while a sensor reads on, off delay from the clear (0.6.0)
 - `MATTE_BEHAVIOR.md` - Matte upload workarounds
 
@@ -367,7 +388,7 @@ Frame TV operations directly. Also deleted the redundant `office_samsung_frame_t
 HA automation that had been using `media_player.office_frame` (already disabled, last triggered
 Oct 2025).
 
-**Key lesson**: If WOL becomes unreliable for a TV, check whether another integration
+**Key lesson**: If WOL becomes unreliable for a TV, read the wake's log line (0.7.2), then check whether another integration
 (samsungtv_smart, samsungtv, dlna_dmr, etc.) is maintaining connections to the same TV.
 Two integrations polling the same TV on the same WebSocket port is a recipe for conflicts.
 
@@ -382,11 +403,12 @@ FAS resumes by itself afterwards. Real incident 2026-09-15 (house power blip at 
 full timeline is in ha-config's CLAUDE.md, Frame section). Two log facts learned then: the REST
 reply line with `"ip":"<tv ip>"` is the only reliable reachability marker, and the 10-second
 `Screen status check failed for <ip>` debug line fires constantly on the 32" office model even
-when it is working. Fixed 2026-09-16: the motion-wake path now verifies the screen with
-`verify_screen_on()` (three REST polls, 4 s apart) and logs `Wake sent, no answer from TV
-(<sensor>)` (event `motion_wake_failed`) when nothing answers, cancelling the off timer it had
-optimistically started; `Screen on (woken by ...)` is only written when the TV really answered.
-Not built on purpose: backing off the WoL re-sends (one packet per motion event is harmless).
+when it is working. Fixed 2026-09-16: the motion-wake path verifies the screen and logs `Wake sent, no
+answer from TV (<sensor>)` (event `motion_wake_failed`) when nothing answers, cancelling the off timer it had
+optimistically started; `Screen on (woken by ...)` is only written when the TV really answered. Since 0.7.2
+the check is `tv_on` itself (it returns once the screen reads on and raises `FrameArtWakeError` after 90 s of
+trying); for a TV off the network its message reads `unreachable`.
+Not built on purpose: backing off the WoL re-sends (a packet round every 5 s for 90 s per motion event is harmless).
 The house side has a matching phone alert in ha-config (`alert_if_officeframe_stays_dark_through_motion`).
 
 ## Important Conventions

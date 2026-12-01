@@ -86,6 +86,21 @@ _SCREEN_CHECK_TIMEOUT = 6
 _WOL_BROADCAST_IP = "255.255.255.255"
 _WOL_BROADCAST_PORT = 9
 _WOL_WAKE_DELAY = 2
+
+# The remote-keys wake (docs/POWER_COMMANDS.md, "Power On"). A dark Frame is asleep (nothing answers; a
+# Wake-on-LAN magic packet lights it) or awake in standby (its REST power state reads "standby"; it ignores
+# magic packets and a power-key press lights it). tv_on reads which, acts on it, and keeps reading until
+# the screen is on.
+_WAKE_BUDGET_SECONDS = 90  # how long one tv_on works on a TV that stays dark before it raises
+_WAKE_STATE_TIMEOUT = 1.5  # one power-state read: an awake TV answers in about 0.05 s, a sleeping one never
+_WAKE_POLL_INTERVAL = 1  # between reads while waiting for the screen
+_WOL_REPEAT_SECONDS = 5  # a TV that still does not answer gets the magic packets again
+# After a magic packet, "standby" can be a sleeping TV on its way up (seen once for up to 7 s; every measured
+# wake read "on" within 10 s). A power key that lands on a screen already lit switches it from Art Mode to
+# TV mode, so no key press this soon after a packet, whichever call sent it.
+_WOL_SETTLE_SECONDS = 15
+_KEY_REPEAT_SECONDS = 10  # a TV still in standby this long after a key press gets one more
+_WAKE_MAX_KEY_PRESSES = 3
 # IP Control power (docs/POWER_CONTROL.md, the 2026 bench). The REST power state followed each
 # change within 3 s; right after a real off the TV once refused every port for 25 s to 2 min, so the
 # power-on keeps trying for a while; the art channel answered within about 15 s of a power-on.
@@ -150,6 +165,10 @@ class FrameArtConnectionError(FrameArtError):
     """Raised when the TV can't be reached."""
 
 
+class FrameArtWakeError(FrameArtConnectionError):
+    """Raised when a remote-keys wake ends with the screen still dark."""
+
+
 class FrameArtUploadError(FrameArtError):
     """Raised when an upload or art operation fails."""
 
@@ -167,6 +186,22 @@ def _session_lock(ip: str) -> threading.RLock:
     """The lock an art-channel session to this TV holds while it is open (see _SESSION_WAIT_SECONDS)."""
     with _session_locks_guard:
         return _session_locks.setdefault(ip, threading.RLock())
+
+
+_power_locks: dict[str, threading.Lock] = {}
+_power_locks_guard = threading.Lock()
+_last_magic_packet: dict[str, float] = {}  # per TV, time.monotonic() of the last magic packet sent to it
+
+
+def _power_lock(ip: str) -> threading.Lock:
+    """One remote-keys power sequence per TV at a time (a wake or an off).
+
+    A wake may press the power key and an off holds it; two sequences doing that in the same seconds
+    undo each other, and a second wake arriving while the first is still at work finds the screen on
+    and has nothing to do.
+    """
+    with _power_locks_guard:
+        return _power_locks.setdefault(ip, threading.Lock())
 
 
 class _FrameTVSession:
@@ -594,21 +629,44 @@ def is_screen_on(ip: str, timeout: Optional[float] = None) -> bool:
         return False
 
 
-def verify_screen_on(ip: str, attempts: int = 3, delay: float = 4.0) -> bool:
-    """Return True once the TV reports its screen on, polling a few times.
+def power_state(ip: str, timeout: Optional[float] = None) -> Optional[str]:
+    """The TV's own word for its power state over REST, or None when it gives none.
 
-    Used after a Wake-on-LAN sequence. A TV that is genuinely waking answers
-    within a few seconds; a TV that is off the network never does (a mains
-    loss leaves a Frame in a cold standby with networking off, which only a
-    local power-on fixes). The retries cover one poll colliding with the
-    entity pollers' own REST calls to the same TV.
+    ``on`` is a lit screen. A dark Frame is either awake in standby, when it answers ``standby`` within a
+    few hundredths of a second, or asleep, when nothing answers and this returns None (also the answer
+    for a TV off the network, and for one whose REST reply carries no power state).
     """
-    for attempt in range(attempts):
-        if attempt:
-            time.sleep(delay)
-        if is_screen_on(ip, timeout=_SCREEN_CHECK_TIMEOUT):
-            return True
-    return False
+    return _read_power_state(ip, timeout or _SCREEN_CHECK_TIMEOUT)[0]
+
+
+def _read_power_state(ip: str, timeout: float) -> tuple[Optional[str], str]:
+    """The TV's REST power state and, for the wake log, how the read went.
+
+    Returns ``(state, note)``: note is the state itself, or how the TV failed to give one. ``silent``: the
+    connection attempt went unanswered, which is a sleeping Frame (its Wi-Fi still answers for its address,
+    the TV behind it does not). ``refused``: the TV's network is up and its API is not, a TV starting up or
+    shutting down. ``unreachable``: no such host on the LAN, a TV off the network (after a power loss).
+    ``stalled``: it took the connection and sent no reply. ``no power state``: it replied without one.
+    """
+    # Import here to avoid circular imports
+    from .samsungtvws.rest import SamsungTVRest
+
+    try:
+        info = SamsungTVRest(ip, DEFAULT_PORT, timeout).rest_device_info()
+    except Exception as err:  # pylint: disable=broad-except
+        # The vendored client words every connection failure the same way; its cause says which it was.
+        cause = str(err.__cause__ or err).lower()
+        if "refused" in cause:
+            return None, "refused"
+        if "no route to host" in cause or "network is unreachable" in cause or "host is down" in cause:
+            return None, "unreachable"
+        if "read timed out" in cause:
+            return None, "stalled"
+        return None, "silent"
+    state = info.get("device", {}).get("PowerState") if isinstance(info, dict) else None
+    if isinstance(state, str) and state:
+        return state, state
+    return None, "no power state"
 
 
 # Backwards compatibility alias
@@ -627,69 +685,123 @@ def is_tv_on(ip: str) -> bool:
 
 
 def tv_on(ip: str, mac_address: Optional[str], power_control: str = POWER_CONTROL_REMOTE_KEYS) -> bool:
-    """Wake Frame TV by its power control method.
+    """Turn the TV's screen on by its power control method; True once the screen reads on.
 
-    ``ip_control``: Samsung IP Control power-on (no MAC needed), see _tv_on_ip_control. The rest of this
-    docstring is the ``remote_keys`` method, Wake-on-LAN:
+    ``ip_control``: Samsung IP Control power-on (no MAC needed), see _tv_on_ip_control.
+    ``remote_keys``: by the state the dark TV is in, see _tv_on_remote_keys.
 
-    Samsung Frame TVs require a two-stage Wake-on-LAN approach with significant delay:
-    
-    1. First WOL wakes the network interface, but the TV enters a "network awake, 
-       screen off" standby state where the screen remains black.
-    
-    2. The TV needs 12+ seconds to fully transition into this network-awake state
-       before it will respond to commands.
-    
-    3. Second WOL (sent after the delay) actually turns on the screen and displays 
-       art mode.
-    
-    CRITICAL: The 12-second delay between WOL packets is required. Testing showed that
-    shorter delays (2s, 5s) do not work - the TV must fully enter the network-awake 
-    state before the second WOL will turn on the screen. This mimics the reliable 
-    behavior of manually running the WOL command twice from the CLI with natural 
-    human delay between commands.
-    
-    This function intentionally does NOT send KEY_POWER to avoid toggle issues where
-    the TV might switch from art mode to TV content mode unexpectedly.
-    
-    Returns True when Wake-on-LAN was sent successfully. For diagnostic purposes,
-    logs the TV's screen and art mode state after waking.
-    
-    If you need to ensure the TV is in art mode after waking, call set_art_mode()
-    separately.
+    Both raise FrameArtConnectionError when the screen is still dark at the end of their waiting time
+    (remote keys: FrameArtWakeError, after _WAKE_BUDGET_SECONDS). The TV comes back in the mode it was
+    switched off in; call set_art_mode() afterwards to make sure of Art Mode.
     """
     if power_control == POWER_CONTROL_IP_CONTROL:
         return _tv_on_ip_control(ip)
+    return _tv_on_remote_keys(ip, mac_address)
 
-    # First WOL: Wake network interface
-    _send_wake_on_lan(mac_address)
-    _LOGGER.info("Wake-on-LAN packet sent to %s (first - waking network)", mac_address)
-    
-    # CRITICAL: Wait for TV to fully enter network-awake state
-    # This delay was determined through testing - shorter delays (2s, 5s) do not work.
-    # The TV needs this time to transition from "fully off" to "network awake, screen off"
-    # before the second WOL packet will successfully turn on the screen.
-    time.sleep(12)
-    
-    # Second WOL: Turn on screen
-    _send_wake_on_lan(mac_address)
-    _LOGGER.info("Wake-on-LAN packet sent to %s (second - turning on screen)", mac_address)
-    
-    # Give TV time to fully wake up and display art
-    time.sleep(3)
-    
-    # Check state for diagnostic purposes (don't take action based on it)
-    try:
-        screen_on = is_screen_on(ip, timeout=_SCREEN_CHECK_TIMEOUT)
-        art_enabled = is_art_mode_enabled(ip)
+
+def _tv_on_remote_keys(ip: str, mac_address: Optional[str]) -> bool:
+    """Light a dark Frame by the state it is in, and stay with it until the screen reads on.
+
+    A dark Frame is in one of two states, and each takes a different command (docs/POWER_COMMANDS.md has
+    the measurements):
+
+    - Asleep: nothing answers on its address. Its Wi-Fi keeps listening and a Wake-on-LAN magic packet
+      lights it, in Art Mode, 2 to 10 s later. One packet does it; they are repeated every
+      _WOL_REPEAT_SECONDS while nothing answers.
+    - Awake in standby: its REST power state reads ``standby``. The TV is in this state for some 15 to
+      80 s after every screen-off and for about 50 s at a time when it wakes by itself in standby (a few
+      times an hour at most, at no fixed time). It ignores magic packets here, and a power-key press
+      over the remote channel lights it in a second or two, in Art Mode.
+
+    The power key is a toggle on a lit screen (Art Mode to TV mode), so it is pressed only on a read of
+    ``standby`` taken just before, and not within _WOL_SETTLE_SECONDS of a magic packet: a sleeping TV on
+    its way up can read ``standby`` for a few seconds first.
+
+    Raises FrameArtWakeError when the screen is still dark after _WAKE_BUDGET_SECONDS, saying what the TV
+    answered meanwhile. A TV that never answers is asleep and deaf to the packets, or off the network (a
+    Frame after a power loss, which only its remote or its own button brings back).
+    """
+    with _power_lock(ip):
+        started = time.monotonic()
+        deadline = started + _WAKE_BUDGET_SECONDS
+        answers: dict[str, int] = {}  # what each read found, for the log
+        packet_rounds = key_presses = 0
+        last_key_press: Optional[float] = None
+        while True:
+            state, note = _read_power_state(ip, _WAKE_STATE_TIMEOUT)
+            now = time.monotonic()
+            if state == "on":
+                break
+            answers[note] = answers.get(note, 0) + 1
+            if now >= deadline:
+                raise FrameArtWakeError(
+                    f"TV {ip} did not turn its screen on within {_WAKE_BUDGET_SECONDS} s "
+                    f"({_wake_account(answers, packet_rounds, key_presses)})"
+                )
+            last_packet = _last_magic_packet.get(ip)
+            if state == "standby":
+                settled = last_packet is None or now - last_packet >= _WOL_SETTLE_SECONDS
+                due = last_key_press is None or now - last_key_press >= _KEY_REPEAT_SECONDS
+                if settled and due and key_presses < _WAKE_MAX_KEY_PRESSES:
+                    _LOGGER.info("TV %s is awake in standby: pressing its power key", ip)
+                    _press_power_key(ip)
+                    key_presses += 1
+                    last_key_press = time.monotonic()
+            elif last_packet is None or now - last_packet >= _WOL_REPEAT_SECONDS:
+                # No answer (asleep, or off the network), or an answer that names no state (then the old
+                # behaviour, packets only: a key press needs to know the screen is dark).
+                _send_magic_packets(ip, mac_address)
+                _last_magic_packet[ip] = time.monotonic()
+                packet_rounds += 1
+                if packet_rounds == 1:
+                    _LOGGER.info("TV %s does not answer: Wake-on-LAN magic packets sent to %s", ip, mac_address)
+            time.sleep(_WAKE_POLL_INTERVAL)
+        took = time.monotonic() - started
+
+    if not packet_rounds and not key_presses:
+        _LOGGER.info("TV %s screen is already on", ip)
+    else:
         _LOGGER.info(
-            "TV %s state after Wake-on-LAN: screen_on=%s, art_mode=%s",
-            ip, screen_on, art_enabled
+            "TV %s screen on after %.1f s (%s)", ip, took, _wake_account(answers, packet_rounds, key_presses)
         )
-    except Exception as err:  # pylint: disable=broad-except
-        _LOGGER.debug("Could not check TV state after Wake-on-LAN: %s", err)
-    
     return True
+
+
+def _wake_account(answers: dict[str, int], packet_rounds: int, key_presses: int) -> str:
+    """What a wake did and what the TV answered while dark, for one log line."""
+    did = []
+    if packet_rounds:
+        did.append(f"{packet_rounds} round{'s' if packet_rounds != 1 else ''} of magic packets")
+    if key_presses:
+        did.append(f"{key_presses} power-key press{'es' if key_presses != 1 else ''}")
+    found = ", ".join(f"{note} x{count}" for note, count in answers.items())
+    return f"{' and '.join(did) or 'nothing sent'}; reads while dark: {found or 'none'}"
+
+
+def _press_power_key(ip: str) -> bool:
+    """One power-key press over the remote channel, for a TV that is awake in standby.
+
+    A press that cannot be delivered is logged and the wake goes on (the next read decides what is tried).
+    """
+    try:
+        remote = _build_client(ip, _token_path(ip), timeout=_POWER_COMMAND_TIMEOUT)
+        remote.open()
+        try:
+            remote.send_key("KEY_POWER")
+        finally:
+            remote.close()
+        return True
+    except Exception as err:  # pylint: disable=broad-except
+        _LOGGER.info("Power-key press to TV %s was not delivered: %s", ip, _token_safe(err))
+        return False
+
+
+def _token_safe(err: BaseException) -> str:
+    """An error's text with any pairing token taken out (the remote channel's URL carries it)."""
+    redact = getattr(getattr(samsungtvws, "exceptions", None), "redact_tokens", None)
+    return redact(str(err)) if redact else type(err).__name__
+
+
 def set_art_mode(ip: str) -> None:
     """Switch TV to art mode by sending KEY_POWER.
     
@@ -757,6 +869,12 @@ def tv_off(ip: str, power_control: str = POWER_CONTROL_REMOTE_KEYS) -> None:
         _tv_off_ip_control(ip)
         return
 
+    with _power_lock(ip):
+        _tv_off_remote_keys(ip)
+
+
+def _tv_off_remote_keys(ip: str) -> None:
+    """Hold the power key for 3 s unless the screen is already off (tv_off holds the TV's power lock)."""
     # Check if screen is already off before attempting power command
     # is_screen_on() returns False if screen is off OR if TV is unreachable
     if not is_screen_on(ip, timeout=_SCREEN_CHECK_TIMEOUT):
@@ -793,8 +911,23 @@ def tv_off(ip: str, power_control: str = POWER_CONTROL_REMOTE_KEYS) -> None:
     )
 
 
-def _send_wake_on_lan(mac_address: str) -> None:
-    """Broadcast a Wake-on-LAN packet to wake the Frame TV network interface."""
+def _send_magic_packets(ip: str, mac_address: Optional[str]) -> None:
+    """A Wake-on-LAN magic packet to a sleeping TV by two paths: the LAN broadcast and the TV's own address.
+
+    Either one wakes a sleeping Frame (measured on a 2023 Frame on Wi-Fi). They fail differently. An access
+    point sends a broadcast to a power-saving client once, unacknowledged. A sleeping Frame's Wi-Fi still
+    answers for its address, so a packet to that address goes as ordinary unicast, acknowledged and
+    retried; it needs this host to resolve the address, which the broadcast does not.
+    """
+    _send_wake_on_lan(mac_address or "")
+    try:
+        _send_wake_on_lan(mac_address or "", ip)
+    except FrameArtConnectionError as err:
+        _LOGGER.debug("Magic packet to the TV's own address not sent: %s", err)
+
+
+def _send_wake_on_lan(mac_address: str, address: str = _WOL_BROADCAST_IP) -> None:
+    """Send a Wake-on-LAN magic packet for the TV's MAC: to the LAN broadcast, or to ``address``."""
 
     cleaned = re.sub(r"[^0-9A-Fa-f]", "", mac_address)
     if len(cleaned) != 12:
@@ -805,7 +938,7 @@ def _send_wake_on_lan(mac_address: str) -> None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            sock.sendto(payload, (_WOL_BROADCAST_IP, _WOL_BROADCAST_PORT))
+            sock.sendto(payload, (address, _WOL_BROADCAST_PORT))
     except OSError as err:
         raise FrameArtConnectionError(f"Failed to send Wake-on-LAN packet to {mac_address}: {err}") from err
 

@@ -200,7 +200,7 @@ class FrameArtOnArtModeButton(ButtonEntity):
             await self.hass.async_add_executor_job(tv_on, self._tv_ip, self._tv_mac, method)
             _LOGGER.info(f"Turned on {self._tv_name} ({method}), waiting for TV to be ready...")
             
-            # tv_on already waits until the TV is ready (WoL: ~12 s; IP Control: until the art channel answers)
+            # tv_on returns once the screen reads on (IP Control: once the art channel answers too)
             # Now switch to art mode
             await self.hass.async_add_executor_job(set_art_mode, self._tv_ip)
             _LOGGER.info(f"Switched {self._tv_name} to art mode")

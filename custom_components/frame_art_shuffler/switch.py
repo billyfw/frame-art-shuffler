@@ -25,7 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Delay before polling TV state after power commands
 # tv_off: hold_key takes 3s, then TV needs time to transition and REST API to stabilize
-# tv_on: already has ~18s of delays built-in, just need a small buffer
+# tv_on: returns once the screen reads on, just need a small buffer
 _POWER_OFF_POLL_DELAY = 4  # seconds after tv_off completes
 _POWER_ON_POLL_DELAY = 3   # seconds after set_art_mode completes
 _STATUS_CHECK_TIMEOUT = 6  # timeout for status check (matches _SCREEN_CHECK_TIMEOUT)
@@ -151,7 +151,7 @@ class FrameArtPowerSwitch(SwitchEntity):
             await self._hass.async_add_executor_job(tv_on, self._tv_ip, self._tv_mac, method)
             _LOGGER.info(f"Turned on {self._tv_name} ({method}), waiting for TV to be ready...")
             
-            # tv_on already waits until the TV is ready (WoL: ~12 s; IP Control: until the art channel answers)
+            # tv_on returns once the screen reads on (IP Control: once the art channel answers too)
             # Now switch to art mode
             await self._hass.async_add_executor_job(set_art_mode, self._tv_ip)
             _LOGGER.info(f"Switched {self._tv_name} to art mode")
@@ -164,7 +164,7 @@ class FrameArtPowerSwitch(SwitchEntity):
             self.async_write_ha_state()
             
             # Schedule a delayed poll to confirm actual state and sync binary sensors
-            # tv_on + set_art_mode already waited ~18s, just need small buffer for REST API
+            # tv_on + set_art_mode already waited for the screen, just need small buffer for REST API
             self._hass.async_create_task(
                 self._async_poll_and_update_state(_POWER_ON_POLL_DELAY)
             )

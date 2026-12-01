@@ -8,6 +8,9 @@
   list is structural: the save reloads the entry.
 - **Wake**: any listed sensor turning on wakes a dark screen through the TV's power control method
   (`docs/POWER_CONTROL.md`) and starts the off countdown; with the screen already lit it restarts the countdown.
+  Since 0.7.2 the wake returns only once the screen reads on (remote keys: by the dark TV's state, for up to
+  90 s, `docs/POWER_COMMANDS.md`), and the read of the screen that opens a motion event has a 2 s timeout (it
+  was 6 s, all of it spent before a dark screen's wake began).
 - **Off**: the screen turns off `motion_off_delay` minutes after **every** listed sensor reads clear. While any
   sensor reads on, the countdown never ends in an off: when it comes due it starts over, and a sensor clearing
   (on to off or unavailable) restarts a pending countdown from that moment, once every sensor reads clear.
@@ -20,7 +23,8 @@
   (OR logic).
 - **Unchanged**: TV mode (the Auto-Shuffle switch off to watch TV) cancels the countdown and starts none until it
   ends, while a sensor still wakes a dark screen; an upload in progress delays an off by 30 s at a time (up to 5
-  min); a wake nobody answers cancels the countdown (`Wake sent, no answer from TV`).
+  min); a wake that leaves the screen dark cancels the countdown and is logged `Wake sent, no answer from TV`
+  (the HA log line beside it says what the TV answered), and the next turn to on tries again.
 
 ## Why 0.6.0 changed the off
 

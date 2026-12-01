@@ -7,8 +7,10 @@
   model or from a token on disk; a TV without the key uses `remote_keys` (`targets.power_control`). Wall tablets
   have none: they are never contacted.
 - **`remote_keys`** (the default, and every TV set up before 0.5.0): off holds `KEY_POWER` for 3 s over the
-  WebSocket, which older Frames treat as an Art Mode screen sleep; on sends two Wake-on-LAN packets 12 s apart
-  (`docs/POWER_COMMANDS.md`), then `set_art_mode`. Unchanged by 0.5.0.
+  WebSocket, which older Frames treat as an Art Mode screen sleep; on reads the dark TV's state and sends what
+  that state takes, Wake-on-LAN magic packets to a sleeping TV or a power-key press to one awake in standby,
+  until the screen reads on (since 0.7.2, `docs/POWER_COMMANDS.md`; two packets 12 s apart before), then
+  `set_art_mode`.
 - **`ip_control`**: Samsung IP Control, JSON-RPC 2.0 over HTTPS on port 1516 (`ip_control.py`): off is
   `powerControl` `powerOff`, a real standby from Art Mode or TV mode; on is `powerOn`, then `set_art_mode` (the
   TV comes back in the mode it was switched off in).

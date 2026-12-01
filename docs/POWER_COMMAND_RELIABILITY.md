@@ -1,5 +1,8 @@
 # Power Command Reliability
 
+> The first sections are the early REST timing notes (the retries `tv_off()` still has; the `tv_on()` they show
+> is long gone). How the wake works now is under "WOL Wake Reliability" below and in `docs/POWER_COMMANDS.md`.
+
 ## Issue: REST API Timing
 
 Samsung Frame TVs occasionally have timing issues where the REST API endpoint used during client initialization is temporarily unavailable or slow to respond.
@@ -87,22 +90,21 @@ DEBUG:tv_on succeeded on attempt 2
 
 ## WOL Wake Reliability
 
-`tv_on()` sends two WOL magic packets (with a 12-second gap) but does **not** verify
-the TV actually woke or retry on failure — it always returns `True`. This differs from
-`tv_off()` which retries up to 4 times.
+**Since 0.7.2 `tv_on()` checks the screen and keeps trying** (`docs/POWER_COMMANDS.md`, "Power On"): it reads
+the TV's REST power state, presses the power key when the TV is awake in standby (where it ignores Wake-on-LAN),
+sends magic packets when nothing answers, and returns only when the screen reads on, or raises
+`FrameArtWakeError` after 90 s. The motion handler no longer verifies separately.
 
-As of March 2026 this has not been a problem in practice. WOL unreliability observed
-in March 2026 turned out to be caused by the `samsungtv_smart` HA integration
-continuously pinging the TV on port 9197 (every 1 second) and opening WebSocket
-connections, which prevented the TV from entering proper deep sleep for WOL. Removing
-`samsungtv_smart` for the affected TV resolved the issue.
+History. Until 0.7.2 `tv_on()` sent two WOL magic packets 12 seconds apart and always returned `True`. In March
+2026 wakes failed because the `samsungtv_smart` HA integration pinged the TV on port 9197 every second and
+opened WebSocket connections, which kept it out of sleep; removing that integration for the affected TV fixed
+it. In September 2026 the motion handler gained a check after the wake (`Wake sent, no answer from TV`) with no
+retry. In November 2026 a walk-in found the TV in one of the minutes it spends awake in standby by itself: both
+packets were ignored and the screen stayed dark until the next walk-in, which is what 0.7.2 fixes at the cause.
+Still open: a sleeping TV that took four and seven minutes to light (same page, "Open").
 
-**If WOL failures resurface in the future**, adding retry logic to `tv_on()` would be
-straightforward — check `is_screen_on()` after the wake sequence, and if still off,
-retry WOL (up to 3 attempts with a short delay). The motion handler
-(`async_handle_motion`) also does not call `set_art_mode()` after `tv_on()` unlike
-other power-on paths (service handler, power switch) — adding that call could improve
-wake reliability if the TV needs an explicit art mode activation after WOL.
+**If wakes become unreliable again**, read the wake's own log line first (what it sent, what the TV answered),
+then check whether another integration (samsungtv_smart, samsungtv, dlna_dmr) holds connections to the same TV.
 
 ## Related: Art Operations Don't Have This Issue
 

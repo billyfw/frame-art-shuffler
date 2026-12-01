@@ -1,6 +1,6 @@
 """Motion control with presence sensors (0.6.0): a sensor that stays on (occupancy, presence) keeps the screen
-on, and the off delay counts from the moment every sensor reads clear. Runs inside Home Assistant 2026.9; no TV
-is contacted."""
+on, and the off delay counts from the moment every sensor reads clear. And what a motion event does with a dark
+screen (0.7.2): one wake, reported by what tv_on found. Runs inside Home Assistant 2026.9; no TV is contacted."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
+from custom_components.frame_art_shuffler import frame_tv
 from custom_components.frame_art_shuffler.const import DOMAIN
 
 PKG = "custom_components.frame_art_shuffler"
@@ -43,10 +44,12 @@ def tv():
             return True if on else None
         return call
 
-    calls = {"tv_off": MagicMock(side_effect=power(False)), "tv_on": MagicMock(side_effect=power(True))}
     lit = MagicMock(side_effect=lambda *_args, **_kwargs: screen["on"])
+    calls = {
+        "tv_off": MagicMock(side_effect=power(False)), "tv_on": MagicMock(side_effect=power(True)),
+        "screen": screen, "is_screen_on": lit,
+    }
     with patch(f"{PKG}.frame_tv.is_screen_on", lit), \
-            patch(f"{PKG}.frame_tv.verify_screen_on", lit), \
             patch(f"{PKG}.frame_tv.tv_off", calls["tv_off"]), \
             patch(f"{PKG}.frame_tv.tv_on", calls["tv_on"]), \
             patch(f"{PKG}.tv_off", calls["tv_off"]), \
@@ -163,3 +166,62 @@ async def test_the_tv_forms_offer_occupancy_and_presence_sensors(hass, tmp_path,
     selector = next(v for k, v in result["data_schema"].schema.items() if k == "motion_sensors")
     assert selector.config["device_class"] == ["motion", "occupancy", "presence"]
     assert selector.config["multiple"] is True
+
+
+# --- a motion event and a dark screen (0.7.2) --------------------------------------------------------------
+
+
+def _activity(hass: HomeAssistant, entry: MockConfigEntry) -> list[tuple[str, str]]:
+    history = hass.data[DOMAIN][entry.entry_id].get("activity_history", {}).get(TV_ID, [])
+    return [(event["event_type"], event["message"]) for event in history]
+
+
+async def test_motion_on_a_dark_screen_wakes_it_and_says_so(hass, tmp_path, tv):
+    entry = await _setup(hass, tmp_path, [PIR])
+    tv["screen"]["on"] = False
+    await _set(hass, PIR, "on")
+    tv["tv_on"].assert_called_once_with(IP, MAC, "ip_control")
+    assert ("motion_wake", "Screen on (woken by hall_motion)") in _activity(hass, entry)
+    assert TV_ID in hass.data[DOMAIN][entry.entry_id]["motion_off_times"]  # the countdown runs
+
+
+async def test_motion_with_the_screen_lit_only_restarts_the_countdown(hass, tmp_path, tv):
+    """The read that opens a motion event is short: a lit TV answers at once, and a longer wait is time a dark
+    screen waits for its wake (it was 6 s)."""
+    entry = await _setup(hass, tmp_path, [PIR])
+    await _set(hass, PIR, "on")
+    tv["tv_on"].assert_not_called()
+    assert (IP, 2) in [call.args for call in tv["is_screen_on"].call_args_list]
+    assert not [event for event in _activity(hass, entry) if event[0].startswith("motion_wake")]
+
+
+async def test_a_screen_that_stays_dark_through_the_wake_is_reported_and_tried_again_at_the_next_motion(
+    hass, tmp_path, tv
+):
+    """tv_on raises FrameArtWakeError when the screen never read on. The activity line keeps its words (a
+    house rule and its notes read them), the countdown is dropped, and the next motion event wakes again."""
+    entry = await _setup(hass, tmp_path, [PIR])
+    tv["screen"]["on"] = False
+    tv["tv_on"].side_effect = frame_tv.FrameArtWakeError(
+        f"TV {IP} did not turn its screen on within 90 s (18 rounds of magic packets; reads while dark: silent x31)"
+    )
+    await _set(hass, PIR, "on")
+    assert ("motion_wake_failed", "Wake sent, no answer from TV (hall_motion)") in _activity(hass, entry)
+    assert TV_ID not in hass.data[DOMAIN][entry.entry_id]["motion_off_times"]
+    assert not [event for event in _activity(hass, entry) if event[0] == "motion_wake"]
+
+    await _set(hass, PIR, "off")
+    await _set(hass, PIR, "on")
+    assert tv["tv_on"].call_count == 2
+
+
+async def test_another_power_error_keeps_its_own_words(hass, tmp_path, tv):
+    """An IP Control failure says what to check (pair again, IP Remote off); it is not a silent TV."""
+    entry = await _setup(hass, tmp_path, [PIR])
+    tv["screen"]["on"] = False
+    tv["tv_on"].side_effect = frame_tv.FrameArtConnectionError(f"TV {IP} rejected its IP Control key (power on)")
+    await _set(hass, PIR, "on")
+    events = _activity(hass, entry)
+    assert ("error", f"Wake failed: TV {IP} rejected its IP Control key (power on)") in events
+    assert not [event for event in events if event[0].startswith("motion_wake")]
+    assert TV_ID not in hass.data[DOMAIN][entry.entry_id]["motion_off_times"]
