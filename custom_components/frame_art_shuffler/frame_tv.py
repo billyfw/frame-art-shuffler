@@ -101,6 +101,16 @@ _WOL_REPEAT_SECONDS = 5  # a TV that still does not answer gets the magic packet
 _WOL_SETTLE_SECONDS = 15
 _KEY_REPEAT_SECONDS = 10  # a TV still in standby this long after a key press gets one more
 _WAKE_MAX_KEY_PRESSES = 3
+# How a failed connection says that nothing on the LAN answers for the TV's address (its MAC lookup failed):
+# errno EHOSTUNREACH reads "No route to host" in glibc and "Host is unreachable" in musl, the C library of
+# Home Assistant's own container, where 0.7.2 took such a TV for a sleeping one.
+_OFF_NETWORK_ERRORS = (
+    "no route to host", "host is unreachable", "network is unreachable", "network unreachable", "host is down",
+)
+_OFF_NETWORK_HINT = (
+    "nothing on the network answers for its address, so the TV is off the network: "
+    "its remote or its own power button brings it back"
+)
 # IP Control power (docs/POWER_CONTROL.md, the 2026 bench). The REST power state followed each
 # change within 3 s; right after a real off the TV once refused every port for 25 s to 2 min, so the
 # power-on keeps trying for a while; the art channel answered within about 15 s of a power-on.
@@ -645,7 +655,9 @@ def _read_power_state(ip: str, timeout: float) -> tuple[Optional[str], str]:
     Returns ``(state, note)``: note is the state itself, or how the TV failed to give one. ``silent``: the
     connection attempt went unanswered, which is a sleeping Frame (its Wi-Fi still answers for its address,
     the TV behind it does not). ``refused``: the TV's network is up and its API is not, a TV starting up or
-    shutting down. ``unreachable``: no such host on the LAN, a TV off the network (after a power loss).
+    shutting down. ``unreachable``: nothing on the LAN answers for its address, a TV off the network (after
+    a power loss, or one that lost its Wi-Fi while asleep). Such a TV reads ``silent`` as well whenever the
+    read's own timeout comes before the system's answer, so one ``unreachable`` among them tells.
     ``stalled``: it took the connection and sent no reply. ``no power state``: it replied without one.
     """
     # Import here to avoid circular imports
@@ -658,7 +670,7 @@ def _read_power_state(ip: str, timeout: float) -> tuple[Optional[str], str]:
         cause = str(err.__cause__ or err).lower()
         if "refused" in cause:
             return None, "refused"
-        if "no route to host" in cause or "network is unreachable" in cause or "host is down" in cause:
+        if any(words in cause for words in _OFF_NETWORK_ERRORS):
             return None, "unreachable"
         if "read timed out" in cause:
             return None, "stalled"
@@ -719,7 +731,9 @@ def _tv_on_remote_keys(ip: str, mac_address: Optional[str]) -> bool:
 
     Raises FrameArtWakeError when the screen is still dark after _WAKE_BUDGET_SECONDS, saying what the TV
     answered meanwhile. A TV that never answers is asleep and deaf to the packets, or off the network (a
-    Frame after a power loss, which only its remote or its own button brings back).
+    Frame after a power loss, or one that lost its Wi-Fi while asleep, for instance when its access point
+    restarted; only its remote or its own button brings it back). The message says which when a read
+    showed it (``unreachable``).
     """
     with _power_lock(ip):
         started = time.monotonic()
@@ -737,6 +751,7 @@ def _tv_on_remote_keys(ip: str, mac_address: Optional[str]) -> bool:
                 raise FrameArtWakeError(
                     f"TV {ip} did not turn its screen on within {_WAKE_BUDGET_SECONDS} s "
                     f"({_wake_account(answers, packet_rounds, key_presses)})"
+                    + (f"; {_OFF_NETWORK_HINT}" if "unreachable" in answers else "")
                 )
             last_packet = _last_magic_packet.get(ip)
             if state == "standby":

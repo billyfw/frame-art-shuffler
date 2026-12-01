@@ -60,11 +60,17 @@ while the screen does not read on (up to 90 s):
 - **When the screen stays dark** for 90 s, `tv_on` raises `FrameArtWakeError` (a `FrameArtConnectionError`) that
   says what was sent and what the TV answered, for example `3 rounds of magic packets; reads while dark: silent
   x12, refused x4`. `silent` is a sleeping TV, `refused` a TV whose network is up before its API (starting up or
-  shutting down), `unreachable` a TV off the network (after a power loss only its remote or its own button
-  brings it back), `stalled` a connection taken and left unanswered. A wake that worked logs the same account
-  at INFO (`TV <ip> screen on after 4.1 s (1 round of magic packets; reads while dark: silent x2)`). Motion
-  control writes its `Wake sent, no answer from TV` activity line from the error and tries again at the next
-  motion.
+  shutting down), `stalled` a connection taken and left unanswered. `unreachable` is a TV off the network:
+  nothing on the LAN answers for its address, after a power loss or when it lost its Wi-Fi while asleep ("Off
+  the network" below), and only its remote or its own button brings it back. Most reads of such a TV still say
+  `silent`, because the read's 1.5 s timeout usually comes before the system gives up looking for the address:
+  one 90 s wake of a Frame off the network counted `silent x27, unreachable x16`. So one `unreachable` in the
+  account tells, and the message then ends `the TV is off the network: its remote or its own power button
+  brings it back`. (0.7.3. In 0.7.2 the check knew only glibc's words for that error, "No route to host";
+  Home Assistant's container uses musl, which says "Host is unreachable", so there an off-network TV read
+  `silent x43` like a sleeping one.) A wake that worked logs the same account at INFO (`TV <ip> screen on after
+  4.1 s (1 round of magic packets; reads while dark: silent x2)`). Motion control writes its `Wake sent, no
+  answer from TV` activity line from the error and tries again at the next motion.
 - The TV comes back in the mode it was switched off in. Call `set_art_mode()` afterwards to make sure of Art
   Mode, as the Power switch, the On+Art Mode button and the `turn_on_tv` service do.
 

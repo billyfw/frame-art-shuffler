@@ -123,6 +123,10 @@ each tested and none wakes it. **Open**: twice a sleeping TV took four and seven
 packets, then lit by itself; cause unknown, not reproduced; the wake's log line now records what the TV answered
 meanwhile. Design, measurements and the retired two-packet rule: `docs/POWER_COMMANDS.md` "Power On"; tests
 `tests/test_wake.py` (a simulated TV on a test clock) and the motion cases in `tests/test_motion_presence.py`.
+**0.7.3** changes only what a failed wake says: a TV off the network (nothing on the LAN answers for its address)
+is named as that, `unreachable` in the account and a closing sentence about its remote. 0.7.2 matched glibc's
+error text only; Home Assistant's container is musl ("Host is unreachable"), so there such a TV read `silent`
+like a sleeping one. Most of its reads still do (the read times out first); one `unreachable` among them tells.
 
 ## Commands
 

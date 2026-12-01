@@ -56,6 +56,7 @@ class SimTV:
         self.transit: float = 0.0  # seconds a waking TV reads standby before it reads on
         self.key_refused = False
         self.reports_power_state = True
+        self.reads_while_gone = 0
 
     def elapsed(self) -> float:
         return round(self.clock.now - self.t0, 3)
@@ -77,9 +78,19 @@ class SimTV:
     def read(self, ip, timeout):
         assert frame_tv._power_lock(IP).locked(), "the wake reads the TV outside its power lock"
         state = self.state()
-        if state in (ASLEEP, GONE):
+        if state == GONE:
+            # Off the network, as measured from a Home Assistant box: the system's "host is unreachable" comes
+            # after 0.2 to 0.6 s when a MAC lookup is already under way (2 reads of 8), and otherwise the
+            # read's own timeout comes first and it looks like a sleeping TV (6 of 8).
+            self.reads_while_gone += 1
+            if self.reads_while_gone % 4 == 0:
+                self.clock.now += 0.2
+                return None, "unreachable"
+            self.clock.now += timeout
+            return None, "silent"
+        if state == ASLEEP:
             self.clock.now += timeout  # nothing answers: the read runs out its time
-            return None, "silent" if state == ASLEEP else "unreachable"
+            return None, "silent"
         self.clock.now += 0.05
         if not self.reports_power_state:
             return None, "no power state"
@@ -229,15 +240,27 @@ def test_a_sleeping_tv_that_misses_the_first_packets_gets_them_again(tv):
 
 
 def test_a_tv_that_never_answers_raises_after_the_budget_and_says_what_it_saw(tv):
-    """Off the network after a power loss, or asleep and deaf: nothing more can be done from here."""
+    """Off the network (a power loss, or its Wi-Fi lost while it slept): nothing more can be done from here,
+    and the message says so, because most of its reads look like a sleeping TV's."""
     tv.at(0, GONE)
     with pytest.raises(frame_tv.FrameArtWakeError) as caught:
         frame_tv.tv_on(IP, MAC)
     assert frame_tv._WAKE_BUDGET_SECONDS <= tv.elapsed() < frame_tv._WAKE_BUDGET_SECONDS + 5
     text = str(caught.value)
-    assert f"within {frame_tv._WAKE_BUDGET_SECONDS} s" in text and "unreachable x" in text and "rounds of magic packets" in text
+    assert f"within {frame_tv._WAKE_BUDGET_SECONDS} s" in text and "rounds of magic packets" in text
+    assert "silent x" in text and "unreachable x" in text
+    assert "the TV is off the network" in text and "its remote or its own power button" in text
     assert tv.keys == []
     assert isinstance(caught.value, frame_tv.FrameArtConnectionError)  # what every caller already handles
+
+
+def test_a_sleeping_tv_that_never_wakes_is_not_called_off_the_network(tv):
+    """Its Wi-Fi answers for its address and the TV does not: every read runs out its time."""
+    tv.deaf = True
+    with pytest.raises(frame_tv.FrameArtWakeError) as caught:
+        frame_tv.tv_on(IP, MAC)
+    text = str(caught.value)
+    assert "silent x" in text and "unreachable" not in text and "off the network" not in text
 
 
 def test_a_tv_that_stays_in_standby_gets_a_few_presses_then_the_wake_gives_up(tv):
@@ -346,8 +369,22 @@ def test_a_failed_send_to_the_tv_does_not_stop_the_wake(monkeypatch):
     ("cause", "note"),
     [
         ("HTTPSConnectionPool(host='192.0.2.40', port=8002): Max retries exceeded (Caused by ConnectTimeoutError('timed out'))", "silent"),
+        # the two texts an off-network TV gave on a Home Assistant box (musl), 6 and 2 reads of 8
+        (
+            "HTTPSConnectionPool(host='192.0.2.40', port=8002): Max retries exceeded with url: /api/v2/ (Caused by "
+            "ConnectTimeoutError(<HTTPSConnection(host='192.0.2.40', port=8002) at 0x7f>, 'Connection to 192.0.2.40 "
+            "timed out. (connect timeout=1.5)'))",
+            "silent",
+        ),
+        (
+            "HTTPSConnectionPool(host='192.0.2.40', port=8002): Max retries exceeded with url: /api/v2/ (Caused by "
+            "NewConnectionError(\"HTTPSConnection(host='192.0.2.40', port=8002): Failed to establish a new "
+            "connection: [Errno 113] Host is unreachable\"))",
+            "unreachable",
+        ),
         ("Failed to establish a new connection: [Errno 111] Connection refused", "refused"),
-        ("Failed to establish a new connection: [Errno 113] No route to host", "unreachable"),
+        ("Failed to establish a new connection: [Errno 113] No route to host", "unreachable"),  # glibc's words
+        ("Failed to establish a new connection: [Errno 101] Network unreachable", "unreachable"),
         ("HTTPSConnectionPool(host='192.0.2.40', port=8002): Read timed out. (read timeout=1.5)", "stalled"),
     ],
 )
