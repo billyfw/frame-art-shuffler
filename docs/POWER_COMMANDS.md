@@ -123,8 +123,9 @@ restarting in the blip.
   on Home Assistant OS words it like a sleeping TV, `silent` only).
 - From the Home Assistant host, `ip neigh show <the TV's address>` reads `FAILED` or `INCOMPLETE` for it, and
   `REACHABLE` or `STALE` for a TV that is only asleep.
-- What prevents it is on the network side: no lock to one access point for a TV that sleeps, or a wired
-  connection (the same house's wired Frame missed no wake that week).
+- What should prevent it is on the network side, and is not tested yet: no lock to one access point for a TV
+  that sleeps. A wired connection takes the access point out of it (the same house's wired Frame missed no
+  wake that week), where the TV has a LAN port: Samsung lists none for the 32 in Frame.
 
 #### What the two-packet rule was
 
