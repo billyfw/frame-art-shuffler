@@ -108,6 +108,24 @@ The cause is not known and it did not repeat on request (wakes 64 and 75 min int
 such a wake is repeated for 90 s by both packet paths, and its log line says whether the TV was `silent` or
 `refused` connections on the way; read that line first when it happens again.
 
+#### Off the network: a sleeping TV whose access point restarted
+
+A third dark state has no remedy from here. On 2026-12-01 that TV's access point restarted while the TV slept.
+The TV joined a neighbouring access point within four minutes, was dropped from it three times in the next
+ten, and then stopped trying: nothing answered for its address, not even the address lookup that its Wi-Fi
+answers all through a sleep, until it was turned on at the TV. In the Wi-Fi controller the TV was locked to
+its own access point, the likely reason the neighbour would not keep it (the room's eight other clients moved
+over and stayed; the controller's log gives no reason for a disconnect). No power was lost that night, so the
+power-loss case in `CLAUDE.md` is not the only way into this state, and may itself have been the access points
+restarting in the blip.
+
+- A wake of such a TV runs its 90 s and fails. From 0.7.3 its message says the TV is off the network (0.7.2
+  on Home Assistant OS words it like a sleeping TV, `silent` only).
+- From the Home Assistant host, `ip neigh show <the TV's address>` reads `FAILED` or `INCOMPLETE` for it, and
+  `REACHABLE` or `STALE` for a TV that is only asleep.
+- What prevents it is on the network side: no lock to one access point for a TV that sleeps, or a wired
+  connection (the same house's wired Frame missed no wake that week).
+
 #### What the two-packet rule was
 
 Until 0.7.2 this page said a Frame needs two packets at least 12 s apart: the first to wake "the network

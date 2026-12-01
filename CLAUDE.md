@@ -397,6 +397,10 @@ Oct 2025).
 Two integrations polling the same TV on the same WebSocket port is a recipe for conflicts.
 
 ### TV unreachable after a power loss (September 2026, office TV)
+The same end state came on 2026-12-01 with no power lost, when the TV's access point restarted while it slept
+and the TV, locked to that access point in the Wi-Fi controller, did not stay on a neighbour:
+`docs/POWER_COMMANDS.md`, "Off the network". From 0.7.3 a failed wake names it.
+
 Symptoms: `tv_on()` sends both WoL packets, then logs "Could not check TV state after
 Wake-on-LAN: Unable to connect"; the HA box cannot ARP the TV at all; and the auto-motion path
 logs `Screen on (woken by <sensor>)` on every motion although `binary_sensor.<tv>_screen_on`
