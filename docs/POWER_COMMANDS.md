@@ -82,9 +82,10 @@ while the screen does not read on (up to 90 s):
   already lit, at once with nothing sent. Art Mode read on after every one.
 - **What does not put a sleeping TV into standby**: the integration's own 10-second status read (it sleeps
   through thousands of them, 10 hours at a stretch); the brightness timer's connection attempts to a dark TV
-  (25 of 26 episodes changed nothing; the one that found it awake came 33 s after its first try, a
-  coincidence); a TCP connection attempt to its DLNA port (9197) or its AirPlay port (7000); an SSDP search for
-  media renderers; an mDNS AirPlay browse. So the standby minutes are the TV's own.
+  (26 of 29 episodes changed nothing, two were overtaken by a wake that was coming anyway, and one found the
+  TV in a standby minute 33 s after its first try, a coincidence); a TCP connection attempt to its DLNA port
+  (9197) or its AirPlay port (7000); an SSDP search for media renderers; an mDNS AirPlay browse. So the standby
+  minutes are the TV's own.
 - **The wake that was missed** (what led here): the screen went off after an hour without motion; 9.7 min later
   the TV was three seconds into one of its standby minutes when someone walked in; both magic packets were
   ignored, the check logged `Wake sent, no answer from TV`, and the screen stayed dark until the next walk-in,
@@ -96,7 +97,8 @@ Twice in those 39 hours a TV that was asleep (74 and 97 min after its screen-off
 and 418 s after the first magic packet and then lit by itself, in Art Mode, with nobody in the room. Its Wi-Fi
 association never dropped. A media server on the LAN logged its only discovery timeout of those two days four
 minutes into the second one, which fits a TV that was starting up slowly (the line does not name the device).
-The cause is not known and it did not repeat on request (a wake 64 min into sleep lit in 2.8 s). Since 0.7.2
+The cause is not known and it did not repeat on request (wakes 64 and 75 min into sleep lit in 2.8 s and
+2.0 s, the TV silent for the whole of the second sleep). Since 0.7.2
 such a wake is repeated for 90 s by both packet paths, and its log line says whether the TV was `silent` or
 `refused` connections on the way; read that line first when it happens again.
 
